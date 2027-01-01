@@ -1,0 +1,182 @@
+{
+  "Comment": "Triage, collect evidence, ask a person, contain, record",
+  "StartAt": "Triage",
+  "States": {
+    "Triage": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "triage", "signal.$": "$$.Execution.Input", "execution.$": "$$.Execution.Id" }
+      },
+      "ResultSelector": { "item.$": "$.Payload" },
+      "ResultPath": "$.triage",
+      "Retry": [{ "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2 }],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "Next": "IsDuplicate"
+    },
+    "IsDuplicate": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.triage.item.duplicate", "BooleanEquals": true, "Next": "AlreadyHandled" }],
+      "Default": "CollectEvidence"
+    },
+    "AlreadyHandled": { "Type": "Succeed" },
+    "CollectEvidence": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "evidence", "incident.$": "$.triage.item", "signal.$": "$$.Execution.Input" }
+      },
+      "ResultPath": null,
+      "Retry": [{ "ErrorEquals": ["States.TaskFailed"], "IntervalSeconds": 5, "MaxAttempts": 2, "BackoffRate": 2 }],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "Next": "HasActions"
+    },
+    "HasActions": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.triage.item.has_actions", "BooleanEquals": false, "Next": "NotifyOnly" }],
+      "Default": "NeedsApproval"
+    },
+    "NotifyOnly": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "notify", "incident.$": "$.triage.item" }
+      },
+      "ResultPath": null,
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "Next": "CloseTriaged"
+    },
+    "NeedsApproval": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.triage.item.needs_approval", "BooleanEquals": true, "Next": "RequestApproval" }],
+      "Default": "MarkAutomatic"
+    },
+    "MarkAutomatic": {
+      "Type": "Pass",
+      "Result": { "approver": "automatic" },
+      "ResultPath": "$.approval",
+      "Next": "Authorise"
+    },
+    "RequestApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "request_approval", "incident.$": "$.triage.item", "task_token.$": "$$.Task.Token" }
+      },
+      "TimeoutSeconds": ${approval_timeout},
+      "ResultPath": "$.approval",
+      "Catch": [
+        { "ErrorEquals": ["States.Timeout"], "ResultPath": "$.error", "Next": "CloseExpired" },
+        { "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }
+      ],
+      "Next": "Decision"
+    },
+    "Decision": {
+      "Type": "Choice",
+      "Choices": [{
+        "And": [
+          { "Variable": "$.approval.decision", "IsPresent": true },
+          { "Variable": "$.approval.decision", "StringEquals": "approve" }
+        ],
+        "Next": "Authorise"
+      }],
+      "Default": "CloseRejected"
+    },
+    "Authorise": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "authorise", "incident.$": "$.triage.item" }
+      },
+      "ResultPath": null,
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "Next": "Contain"
+    },
+    "Contain": {
+      "Type": "Map",
+      "ItemsPath": "$.triage.item.actions",
+      "ItemSelector": {
+        "incident_id.$": "$.triage.item.incident_id",
+        "action.$": "$$.Map.Item.Value.action",
+        "target.$": "$$.Map.Item.Value.target",
+        "function.$": "$$.Map.Item.Value.function"
+      },
+      "MaxConcurrency": 2,
+      "ItemProcessor": {
+        "ProcessorConfig": { "Mode": "INLINE" },
+        "StartAt": "RunAction",
+        "States": {
+          "RunAction": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "Parameters": {
+              "FunctionName.$": "$.function",
+              "Payload": { "operation": "contain", "incident_id.$": "$.incident_id", "action.$": "$.action", "target.$": "$.target" }
+            },
+            "OutputPath": "$.Payload",
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.results",
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "Next": "CloseContained"
+    },
+    "CloseContained": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "close", "outcome": "contain", "incident.$": "$.triage.item", "results.$": "$.results", "approval.$": "$.approval" }
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "End": true
+    },
+    "CloseRejected": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "close", "outcome": "rejected", "incident.$": "$.triage.item", "approval.$": "$.approval" }
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "End": true
+    },
+    "CloseExpired": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "close", "outcome": "expired", "incident.$": "$.triage.item" }
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "End": true
+    },
+    "CloseTriaged": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${incident_function}",
+        "Payload": { "op": "close", "outcome": "triaged", "incident.$": "$.triage.item" }
+      },
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ReportFailure" }],
+      "End": true
+    },
+    "ReportFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "[FAILED] Incident workflow needs a responder",
+        "Message.$": "States.Format('The incident workflow failed. Handle this signal by hand. Execution: {}', $$.Execution.Id)"
+      },
+      "Next": "Failed"
+    },
+    "Failed": { "Type": "Fail", "Error": "IncidentWorkflowFailed" }
+  }
+}

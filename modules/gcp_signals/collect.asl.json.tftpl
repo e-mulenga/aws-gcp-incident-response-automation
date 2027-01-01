@@ -1,0 +1,46 @@
+{
+  "Comment": "Pull GCP audit events, open incidents, then acknowledge",
+  "StartAt": "Pull",
+  "States": {
+    "Pull": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "${poller_function}", "Payload": { "op": "pull" } },
+      "OutputPath": "$.Payload",
+      "Next": "Anything"
+    },
+    "Anything": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.count", "NumericEquals": 0, "Next": "Nothing" }],
+      "Default": "Open"
+    },
+    "Nothing": { "Type": "Succeed" },
+    "Open": {
+      "Type": "Map",
+      "ItemsPath": "$.events",
+      "ItemProcessor": {
+        "ProcessorConfig": { "Mode": "INLINE" },
+        "StartAt": "StartIncident",
+        "States": {
+          "StartIncident": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::states:startExecution",
+            "Parameters": {
+              "StateMachineArn": "${state_machine_arn}",
+              "Input": { "source": "gcp.audit", "event.$": "$" }
+            },
+            "End": true
+          }
+        }
+      },
+      "ResultPath": null,
+      "Next": "Acknowledge"
+    },
+    "Acknowledge": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "${poller_function}", "Payload": { "op": "ack", "ack_ids.$": "$.ack_ids" } },
+      "End": true
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Copy to environments/common.tfvars (git-ignored). Shared by dev, test and prod.
+landing_zone_state_bucket = "<aws-landing-zone-state-bucket>"
+landing_zone_state_region = "<aws-landing-zone-state-bucket-region>"
+
+gcp_landing_zone_state_bucket = "<gcp-landing-zone-state-bucket>"
+
+primary_region     = "af-south-1"
+dr_region          = "eu-west-1"
+global_region      = "us-east-1"
+gcp_primary_region = "africa-south1"
+gcp_dr_region      = "europe-west1"
+
+owner       = "<owner>"
+cost_center = "<cost-center>"
+
+enable_security_hub = true # false when not enabled, Security Hub CSPM findings and custom actions not will be enabled
+
+# Break-glass users and extra roles that containment must never touch
+# protected_user_names = ["<break-glass-user>"]
+# protected_role_names = []
+
+# Include the Landing Zone log and state buckets here
+# protected_bucket_names = []

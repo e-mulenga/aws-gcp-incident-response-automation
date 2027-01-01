@@ -1,0 +1,6 @@
+# Copy to environments/dev/backend.hcl (git-ignored). State lives in the AWS Landing Zone state bucket.
+bucket       = "<aws-landing-zone-state-bucket>"
+key          = "<aws-landing-zone-bucket-key>"
+region       = "<aws-landing-zone-state-bucket-region>"
+encrypt      = true
+use_lockfile = true
